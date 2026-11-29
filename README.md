@@ -62,11 +62,24 @@ builds the three packages in CI (artifacts `GBADE-macos-dmg`,
 `gbade-linux-x86_64` and `GBADE-windows-x86_64` of the latest
 [CI run](https://github.com/309nahe/gbade/actions/workflows/ci.yml)).
 
+> **First launch: your OS will warn you.** GBADE is free and not code-signed
+> (a signing certificate costs money this project does not have), so the
+> first time you open it:
+>
+> - **macOS** says "GBADE is damaged" or "cannot be opened". The app is fine;
+>   run this once in Terminal after copying it to Applications:
+>   `xattr -dr com.apple.quarantine /Applications/GBADE.app`
+> - **Windows** says "Windows protected your PC". Click **More info**, then
+>   **Run anyway**.
+> - **Linux** shows nothing: just `chmod +x` the file.
+>
+> Details for each platform are below.
+
 ### macOS (Apple silicon, macOS 12 or newer)
 
 Open the DMG and drag **GBADE** onto **Applications**.
 
-GBADE is not signed with an Apple Developer ID yet, so macOS blocks a
+GBADE is not signed with an Apple Developer ID, so macOS blocks a
 downloaded copy ("GBADE is damaged" or "cannot be opened"). Run this once
 after installing:
 
@@ -97,7 +110,7 @@ nothing else to install.
 1. Extract `GBADE-0.3.3-windows-x86_64.zip` anywhere (right-click,
    **Extract All…**). Keep the folder together: `gbade.exe` uses the
    `resources` folder next to it.
-2. Double-click `gbade.exe`. GBADE is not code-signed yet, so the first time
+2. Double-click `gbade.exe`. GBADE is not code-signed, so the first time
    Windows may say "Windows protected your PC": click **More info**, then
    **Run anyway**.
 3. Optional, in that folder: `.\gbade install-desktop` adds GBADE to the
