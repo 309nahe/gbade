@@ -449,3 +449,27 @@ fn exporting_the_rom_shows_a_notice_with_an_ok_button() {
     assert!(h.state().exported_to.is_none());
     assert!(h.query_by_label("OK").is_none());
 }
+
+/// "Export for Web…" ends with a notice naming the ZIP, with the itch.io hint
+/// and a button to play in the browser; OK dismisses it.
+#[test]
+fn exporting_for_the_web_shows_a_notice_with_a_play_button() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut h = harness(make_app(tmp.path()));
+    h.run_steps(2);
+    let zip = tmp.path().join("my-game-web.zip");
+    h.state_mut().web_exported = Some(gbade_toolchain::web::WebExport {
+        dir: tmp.path().join("build/web"),
+        index: tmp.path().join("build/web/index.html"),
+        zip: zip.clone(),
+        zip_size: 1234,
+    });
+    h.run_steps(3);
+    h.get_by_label(&format!("Web game saved to {}", zip.display()));
+    h.get_by_label("Upload the ZIP to itch.io as an HTML5 game, or play it here in your browser.");
+    h.get_by_label("Play in browser");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(h.state().web_exported.is_none());
+    assert!(h.query_by_label("Play in browser").is_none());
+}

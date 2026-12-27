@@ -33,11 +33,15 @@ together. GBADE ships all of it inside one app:
 - **Errors that teach.** Compiler and linker messages are shown on the right line
   with a plain-English hint ("IWRAM is full: move big arrays to EWRAM with
   `EWRAM_BSS`...").
+- **Publish on the web.** **File → Export for Web…** turns your game into a
+  web page that plays in any browser, on computers and phones: upload the
+  ZIP to itch.io and anyone can play it, with sound, gamepads, touch
+  controls and saves.
 - **Images just work.** Drop a PNG in `assets/` and it becomes C arrays: palette,
   tiles, sprite-sheet frames or a de-duplicated tile map.
 - **Learn by doing.** Ten short tutorials take you from your first pixel to
   sprites, scrolling, game states and sound; each ends with an example you run
-  in one click. Thirteen guides explain the GBA in more depth, and five
+  in one click. Fourteen guides explain the GBA in more depth, and five
   commented example games show complete programs.
 
 - **Pick your colours.** Besides GBADE's own light and dark themes, the
@@ -198,6 +202,7 @@ gbade new my-game --template sprites
 gbade build my-game
 gbade check my-game          # errors and warnings from clangd, without building
 gbade run my-game --frames 300 --press a@60 --screenshot shot.png
+gbade export-web my-game     # build/my-game-web.zip, ready for itch.io
 ```
 
 See [docs/cli.md](docs/cli.md).
@@ -207,7 +212,8 @@ See [docs/cli.md](docs/cli.md).
 - Guides, in reading order: [docs/guide/](docs/guide/), starting with
   [Getting Started](docs/guide/01-getting-started.md). New in 0.2:
   [Code Assistance](docs/guide/12-code-assistance.md) and
-  [Saving Your Work with Git](docs/guide/13-version-control.md).
+  [Saving Your Work with Git](docs/guide/13-version-control.md). Then
+  [Publishing on the Web](docs/guide/14-publishing-on-the-web.md).
 - [Platforms and packaging](docs/platforms.md): the DMG, the single Linux
   file, the Windows ZIP, and how the bundled compiler is found on each.
 - [SDK API reference](docs/sdk-api.md), [Assets](docs/assets.md),
@@ -227,6 +233,7 @@ for CMake).
 git clone --recurse-submodules git@github.com:309nahe/gbade.git
 cd gbade
 cargo xtask fetch-llvm      # downloads LLVM 23.1.5 (clang, lld, clangd) for this machine, once
+cargo xtask web-runtime     # optional: builds the web player (mGBA for WebAssembly) with Emscripten, macOS/Linux
 cargo run -p gbade          # build and open the IDE
 cargo xtask dmg             # macOS: target/GBADE-<version>.dmg
 cargo xtask linux           # Linux: target/gbade-<version>-linux-x86_64
@@ -247,7 +254,8 @@ cargo xtask windows         # Windows: target/GBADE-<version>-windows-x86_64.zip
 | `examples/` | the example projects, also used as templates |
 | `tutorials/` | the tutorials: a lesson (`README.md`) and a project each |
 | `docs/` | guides and reference, shown in the app's Learn panel |
-| `xtask/` | developer tasks: fetch LLVM, icons, DMG, Linux file, Windows ZIP, smoke test |
+| `web/` | the web player for exported games: page, player script, license notices (`gbade-core.js` is built by `cargo xtask web-runtime`) |
+| `xtask/` | developer tasks: fetch LLVM and Emscripten, the web runtime, icons, DMG, Linux file, Windows ZIP, smoke test |
 | `third_party/mgba` | mGBA 0.10.5 (git submodule) |
 | `licenses/` | third-party license texts |
 
@@ -257,7 +265,7 @@ cargo xtask windows         # Windows: target/GBADE-<version>-windows-x86_64.zip
 cargo test --workspace
 ```
 
-About two hundred tests, at every level. All of them run on macOS, Linux
+About two hundred and fifty tests, at every level. All of them run on macOS, Linux
 and Windows in CI.
 
 - **Unit tests** for the asset converter, diagnostics parser, ROM header, debug
@@ -285,6 +293,12 @@ and Windows in CI.
   introduce a compile error, hit a breakpoint by pressing a button, step, see
   a live error and the completion popup, jump to a definition, commit, and
   save screenshots to `target/ui-snapshots/`.
+- **Web export tests**: the exported folder and ZIP (layout for itch.io,
+  escaped titles, the latest ROM, never a broken build), and the exported
+  page itself run by the real player in node with a small fake browser
+  (`node --test web/test/`): it starts, keeps the GBA's speed, reacts to
+  keys, pauses in a hidden tab, keeps its save across reloads and explains
+  errors.
 - **Documentation checks**: guide naming, titles and working links.
 
 `cargo xtask smoke` runs the packaged app's command line on every example
@@ -297,23 +311,26 @@ package.
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs when something
 lands on `main` (a merged pull request or a direct push), not on every
 branch commit, and when a `v*` tag is pushed. It can also be started by hand
-from the Actions tab, on any branch, for one platform or all three. Three
-jobs run in parallel:
+from the Actions tab, on any branch, for one platform or all three. A first
+job builds the web player's emulator (`cargo xtask web-runtime`, with
+Emscripten, on Linux) and hands it to the three platform jobs, which then run
+in parallel:
 
 | Job | Runner | Builds | Artifact |
 |---|---|---|---|
+| Web runtime | `ubuntu-22.04` | `cargo xtask web-runtime` | `gbade-web-runtime` |
 | macOS | `macos-latest` (Apple silicon) | `cargo xtask dmg` | `GBADE-macos-dmg` |
 | Linux | `ubuntu-22.04` (x86-64, glibc 2.35) | `cargo xtask linux` | `gbade-linux-x86_64` |
 | Windows | `windows-latest` (x86-64) | `cargo xtask windows` | `GBADE-windows-x86_64` |
 
-Each job runs every test, builds its package, smoke-tests it on every
-example, and uploads the package and the screenshots. On a `v*` tag
+Each platform job runs every test, builds its package, smoke-tests it on
+every example (including a web export), and uploads the package and the screenshots. On a `v*` tag
 (`git tag v0.3.3 && git push origin v0.3.3`), a last job attaches the three
 packages to a GitHub release for that tag.
 
 ## Credits
 
-GBADE builds on mGBA (MPL-2.0), LLVM clang, lld, clangd and compiler-rt
+GBADE builds on mGBA (MPL-2.0) with blip_buf (LGPL-2.1), Emscripten (MIT) for the web player, LLVM clang, lld, clangd and compiler-rt
 (Apache-2.0 with LLVM exception), libgit2 (GPLv2 with linking exception),
 Zstandard (BSD), printf by Marco Paland (MIT), font8x8 by Daniel Hepper
 (public domain), the agb project's gbafix (MPL-2.0) and egui. The Tonc tutorial

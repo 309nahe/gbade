@@ -9,6 +9,7 @@ gbade build [DIR]             build the project in DIR (default: current folder)
 gbade check [DIR]             check every C file with clangd, without building
 gbade run [DIR] [OPTIONS]     build, run headless, print the console
 gbade new DIR [OPTIONS]       create a project from an example
+gbade export-web [DIR]        build, then package the game for the web (itch.io)
 gbade examples                list the templates
 gbade tutorials               list the tutorials (also templates)
 gbade info                    show which compiler, SDK and folders are used
@@ -84,6 +85,25 @@ gbade run . --frames 600 --press start@30 --press a@90
 
 The cartridge save is loaded from `build/<name>.sav` before the run and
 written back afterwards, so headless runs share progress with the IDE.
+
+## gbade export-web
+
+```sh
+gbade export-web
+gbade export-web ~/GBADE\ Projects/pong --out ~/Desktop/pong-web.zip
+```
+
+Builds the project, then packages it as a web page that plays in any
+browser: `build/web/` (open `index.html` to play) and a ZIP of the same
+files, `build/<name>-web.zip` by default, or the file given with `--out`.
+Upload the ZIP to itch.io as an HTML5 game. See
+[Publishing on the Web](guide/14-publishing-on-the-web.md).
+
+```text
+built /path/build/pong.gba (24.1 KB, IWRAM 1.9 KB, EWRAM 12.0 KB) in 0.42s
+web folder: /path/build/web
+ZIP:        /path/build/pong-web.zip (255.2 KB)
+```
 
 ## gbade new
 

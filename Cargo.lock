@@ -1412,6 +1412,7 @@ dependencies = [
 name = "gbade-toolchain"
 version = "0.3.3"
 dependencies = [
+ "base64",
  "dunce",
  "gbade-emu",
  "gimli",
@@ -1422,6 +1423,7 @@ dependencies = [
  "tar",
  "tempfile",
  "toml",
+ "zip",
  "zstd",
 ]
 

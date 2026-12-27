@@ -1,4 +1,5 @@
-//! Finding bundled resources: example projects and documentation.
+//! Finding bundled resources: example projects, documentation and the web
+//! player template.
 //!
 //! In a packaged build they live in the resources folder (the macOS app
 //! bundle, the `resources` folder of the Windows ZIP, or the folder the
@@ -43,6 +44,13 @@ pub fn examples_dir() -> Option<PathBuf> {
 
 pub fn docs_dir() -> Option<PathBuf> {
     find("docs")
+}
+
+/// The web player template (`web/`), used by "Export for Web". In a checkout
+/// its `gbade-core.js` exists only after `cargo xtask web-runtime`;
+/// `gbade_toolchain::web` explains that when it is missing.
+pub fn web_dir() -> Option<PathBuf> {
+    find("web")
 }
 
 /// The hands-on tutorials (`tutorials/`), each with a runnable example.

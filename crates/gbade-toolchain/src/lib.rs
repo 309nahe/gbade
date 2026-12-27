@@ -23,6 +23,7 @@ pub mod paths;
 pub mod project;
 pub mod rom;
 pub mod toolchain;
+pub mod web;
 
 pub use builder::{BuildOptions, BuildOutput, MemoryUsage, build, default_cache_dir};
 pub use debuginfo::DebugInfo;

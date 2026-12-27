@@ -52,6 +52,9 @@ next launch.
 - **Save All** (`Cmd+S`) save every modified tab.
 - **Export ROM (.gba)…** copy the built ROM somewhere else. A small notice
   then tells you where the file went (press **OK**).
+- **Export for Web…** build the game and package it as a web page you can
+  upload to itch.io; **Play in browser** tries it right away. See
+  [Publishing on the Web](14-publishing-on-the-web.md).
 - **Show Project in Finder** open the project folder.
 - **Settings…** colours, font size, screen scale, volume, key mapping,
   projects folder and more.

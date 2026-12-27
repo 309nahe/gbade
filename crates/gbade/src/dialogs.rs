@@ -13,6 +13,7 @@ impl GbadeApp {
         self.settings_dialog(ctx);
         self.about_dialog(ctx);
         self.export_notice(ctx);
+        self.web_export_notice(ctx);
         self.confirm_dialog(ctx);
     }
 
@@ -293,6 +294,36 @@ impl GbadeApp {
             });
         if ok || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
             self.exported_to = None;
+        }
+    }
+
+    /// The notice after "Export for Web…": where the ZIP went, what to do
+    /// with it, and a button to try the game in the browser right away.
+    fn web_export_notice(&mut self, ctx: &egui::Context) {
+        let Some(r) = &self.web_exported else { return };
+        let mut close = false;
+        egui::Window::new("Exported for the web")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.set_max_width(460.0);
+                ui.label(format!("Web game saved to {}", r.zip.display()));
+                ui.add_space(4.0);
+                ui.label("Upload the ZIP to itch.io as an HTML5 game, or play it here in your browser.");
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Play in browser").clicked() {
+                        crate::platform::open(&r.index);
+                        close = true;
+                    }
+                    if ui.button("OK").clicked() {
+                        close = true;
+                    }
+                });
+            });
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Escape)) {
+            self.web_exported = None;
         }
     }
 

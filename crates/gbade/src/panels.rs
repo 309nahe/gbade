@@ -80,6 +80,9 @@ impl GbadeApp {
                     if ui.add_enabled(self.project.is_some(), egui::Button::new("Export ROM (.gba)…")).clicked() {
                         self.export_rom();
                     }
+                    if ui.add_enabled(self.project.is_some(), egui::Button::new("Export for Web…")).clicked() {
+                        self.export_web();
+                    }
                     if ui.add_enabled(self.project.is_some(), egui::Button::new(crate::platform::k("Show Project in Finder"))).clicked() {
                         if let Some(p) = &self.project {
                             crate::platform::open(&p.root);
