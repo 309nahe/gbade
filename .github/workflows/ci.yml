@@ -77,7 +77,7 @@ jobs:
         run: cargo xtask web-runtime
 
       - name: Test the web player (node)
-        run: node --test web/test/
+        run: node --test web/test/*.test.js
 
       - name: Upload the web runtime
         uses: actions/upload-artifact@v4

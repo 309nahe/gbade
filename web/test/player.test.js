@@ -1,4 +1,4 @@
-// Checks for the web player, run with:  node --test web/test/
+// Checks for the web player, run with:  node --test web/test/*.test.js
 //
 // Needs web/gbade-core.js (build it with `cargo xtask web-runtime`) and a
 // built GBA game: set GBADE_TEST_ROM=/path/to/game.gba, or build one of the

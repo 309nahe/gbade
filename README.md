@@ -296,7 +296,7 @@ and Windows in CI.
 - **Web export tests**: the exported folder and ZIP (layout for itch.io,
   escaped titles, the latest ROM, never a broken build), and the exported
   page itself run by the real player in node with a small fake browser
-  (`node --test web/test/`): it starts, keeps the GBA's speed, reacts to
+  (`node --test web/test/*.test.js`): it starts, keeps the GBA's speed, reacts to
   keys, pauses in a hidden tab, keeps its save across reloads and explains
   errors.
 - **Documentation checks**: guide naming, titles and working links.
