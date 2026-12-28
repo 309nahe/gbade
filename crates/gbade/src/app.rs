@@ -35,6 +35,8 @@ pub enum CenterView {
 pub struct BuildJob {
     rx: mpsc::Receiver<BuildOutput>,
     run_after: bool,
+    /// Export for the web once built ("Export for Web…").
+    export_web_after: bool,
     pub started: Instant,
 }
 
@@ -81,6 +83,8 @@ pub struct GbadeApp {
     pub about_open: bool,
     /// Where the ROM was just exported to: shown in a small notice until dismissed.
     pub exported_to: Option<PathBuf>,
+    /// What "Export for Web…" just wrote: shown in a notice until dismissed.
+    pub web_exported: Option<gbade_toolchain::web::WebExport>,
     pub binding_key: Option<usize>,
     pub console_game_only: bool,
     pub save_state: Option<Vec<u8>>,
@@ -136,6 +140,7 @@ impl GbadeApp {
             settings_open: false,
             about_open: false,
             exported_to: None,
+            web_exported: None,
             binding_key: None,
             console_game_only: false,
             save_state: None,
@@ -359,7 +364,7 @@ impl GbadeApp {
             let out = gbade_toolchain::build(&project, &tc, &BuildOptions::default());
             let _ = tx.send(out);
         });
-        self.build_job = Some(BuildJob { rx, run_after, started: Instant::now() });
+        self.build_job = Some(BuildJob { rx, run_after, export_web_after: false, started: Instant::now() });
         self.set_status("Building…", false);
     }
 
@@ -367,6 +372,7 @@ impl GbadeApp {
         let Some(job) = &self.build_job else { return };
         let Ok(out) = job.rx.try_recv() else { return };
         let run_after = job.run_after;
+        let export_web_after = job.export_web_after;
         self.build_job = None;
         self.dirty_since_build = false;
         self.diagnostics = out.diagnostics.clone();
@@ -383,6 +389,9 @@ impl GbadeApp {
             );
             if run_after {
                 self.launch(&out);
+            }
+            if export_web_after {
+                self.pick_web_zip_and_export();
             }
             if w > 0 && !run_after {
                 self.bottom_tab = BottomTab::Problems;
@@ -555,6 +564,70 @@ impl GbadeApp {
                 self.exported_to = Some(dest);
             }
             Err(e) => self.set_status(format!("Export failed: {e}"), true),
+        }
+    }
+
+    /// "Export for Web…": build (errors show as for any build), then ask where
+    /// to save the ZIP, write `build/web/` and the ZIP, and show a notice.
+    /// The build is incremental, so when nothing changed it takes no time
+    /// and the exported ROM is always up to date.
+    pub fn export_web(&mut self) {
+        if self.project.is_none() {
+            return;
+        }
+        if self.build_job.is_some() {
+            self.set_status("A build is already running: try again when it is done.", true);
+            return;
+        }
+        // A missing web player is reported before building.
+        if self.web_template().is_none() {
+            return;
+        }
+        self.start_build(false);
+        if let Some(job) = &mut self.build_job {
+            job.export_web_after = true;
+            self.set_status("Building for the web…", false);
+        }
+    }
+
+    /// The web player template, or None after explaining what is missing.
+    fn web_template(&mut self) -> Option<PathBuf> {
+        let problem = match crate::resources::web_dir() {
+            Some(t) => match gbade_toolchain::web::check_template(&t) {
+                Ok(()) => return Some(t),
+                Err(e) => e.0,
+            },
+            None => "The web player template (the `web` folder) was not found next to GBADE.".to_string(),
+        };
+        self.build_log = problem;
+        self.bottom_tab = BottomTab::BuildLog;
+        self.set_status("Export for Web is not available (see Build log).", true);
+        None
+    }
+
+    fn pick_web_zip_and_export(&mut self) {
+        let Some(template) = self.web_template() else { return };
+        let Some(p) = &self.project else { return };
+        if let Some(zip) = rfd::FileDialog::new()
+            .set_file_name(gbade_toolchain::web::zip_name(p))
+            .set_directory(p.build_dir())
+            .add_filter("ZIP archive", &["zip"])
+            .save_file()
+        {
+            self.export_web_to(&template, zip);
+        }
+    }
+
+    /// Write `build/web/` from the built ROM with the player in `template`,
+    /// zip it to `zip`, and tell the user where it went.
+    pub fn export_web_to(&mut self, template: &Path, zip: PathBuf) {
+        let Some(p) = &self.project else { return };
+        match gbade_toolchain::web::export_project(p, template, &zip) {
+            Ok(r) => {
+                self.set_status(format!("Exported for the web to {}", r.zip.display()), false);
+                self.web_exported = Some(r);
+            }
+            Err(e) => self.set_status(format!("Export for Web failed: {e}"), true),
         }
     }
 
@@ -985,6 +1058,73 @@ mod tests {
         a.copy_rom_to(&rom, dir.path().join("no/such/dir/out.gba"));
         assert!(a.exported_to.is_none());
         assert!(status(&a).1);
+    }
+
+    /// A web player template with placeholder files.
+    fn web_template(with_core: bool) -> tempfile::TempDir {
+        let t = tempfile::tempdir().unwrap();
+        std::fs::write(t.path().join("index.html"), "<title>{{TITLE}}</title>").unwrap();
+        std::fs::write(t.path().join("player.js"), "").unwrap();
+        std::fs::write(t.path().join("LICENSES.txt"), "").unwrap();
+        if with_core {
+            std::fs::write(t.path().join("gbade-core.js"), "").unwrap();
+        }
+        t
+    }
+
+    #[test]
+    fn exporting_for_the_web_shows_a_notice_with_the_paths() {
+        let (dir, mut a) = app_with_project(GAME);
+        let build = dir.path().join("build");
+        std::fs::create_dir_all(&build).unwrap();
+        std::fs::write(build.join("app-test.gba"), b"rom").unwrap();
+        let t = web_template(true);
+        let zip = dir.path().join("out/app-test-web.zip");
+        a.export_web_to(t.path(), zip.clone());
+        let r = a.web_exported.as_ref().expect("a notice");
+        assert_eq!(r.zip, zip);
+        assert_eq!(r.index, a.project.as_ref().unwrap().build_dir().join("web/index.html"));
+        assert_eq!(std::fs::read_to_string(&r.index).unwrap(), "<title>App Test</title>");
+        assert!(zip.exists());
+        assert!(!status(&a).1);
+        assert!(a.exported_to.is_none(), "the ROM export notice is separate");
+
+        // Without the emulator runtime: an explanation, no notice.
+        a.web_exported = None;
+        let t = web_template(false);
+        a.export_web_to(t.path(), zip);
+        assert!(a.web_exported.is_none());
+        assert!(status(&a).1 && status(&a).0.contains("cargo xtask web-runtime"), "{:?}", a.status);
+    }
+
+    #[test]
+    fn export_for_web_shows_build_errors_like_a_build() {
+        let (_dir, mut a) = app_with_project("int main(void) { return x; }\n");
+        a.export_web();
+        if a.build_job.is_none() {
+            // This checkout has no web runtime yet (`cargo xtask web-runtime`).
+            assert_eq!(a.bottom_tab, BottomTab::BuildLog);
+            assert!(a.build_log.contains("web"), "{}", a.build_log);
+            eprintln!("skipped the build part: {}", a.build_log);
+            return;
+        }
+        wait_build(&mut a);
+        assert!(!a.last_build.as_ref().unwrap().success);
+        assert_eq!(a.bottom_tab, BottomTab::Problems);
+        assert!(status(&a).0.contains("Build failed"), "{:?}", a.status);
+        assert!(a.web_exported.is_none());
+    }
+
+    #[test]
+    fn export_for_web_waits_for_a_running_build() {
+        let (_dir, mut a) = app_with_project("int main(void) { return x; }\n");
+        a.start_build(false);
+        assert!(a.build_job.is_some());
+        a.export_web();
+        assert!(status(&a).1 && status(&a).0.contains("already running"), "{:?}", a.status);
+        assert!(!a.build_job.as_ref().unwrap().export_web_after, "the running build does not export");
+        wait_build(&mut a);
+        assert!(a.web_exported.is_none());
     }
 
     #[test]

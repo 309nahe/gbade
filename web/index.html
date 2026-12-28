@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>{{TITLE}}</title>
+<!-- GBADE web player. Everything is in this folder: no fonts or scripts are
+     loaded from the internet, so the game also works offline and from file://. -->
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    overflow: hidden;
+    background: #111214;
+    color: #d6d7da;
+    font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    /* No double-tap zoom, no text selection or callouts while playing on a phone. */
+    touch-action: manipulation;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  #stage { position: fixed; inset: 0; }
+  #screen {
+    position: absolute;
+    background: #000;
+    /* Sharp pixels when scaled up (older Firefox only knows crisp-edges). */
+    image-rendering: crisp-edges;
+    image-rendering: pixelated;
+    outline: none;
+  }
+
+  /* Start / loading overlay */
+  #overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    border: 0;
+    padding: 16px;
+    margin: 0;
+    width: 100%;
+    background: rgba(17, 18, 20, 0.88);
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+    text-align: center;
+  }
+  #overlay:disabled { cursor: progress; }
+  #overlay .title { font-size: 26px; font-weight: 600; color: #fff; max-width: 90vw; overflow-wrap: anywhere; }
+  #overlay .play {
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 10px 22px; border-radius: 999px;
+    background: #3b6fd8; color: #fff; font-size: 16px; font-weight: 600;
+  }
+  #overlay:disabled .play { background: #3a3c42; color: #b8bac0; }
+  #overlay:focus-visible .play { outline: 2px solid #fff; outline-offset: 3px; }
+  #overlay .hint { font-size: 13px; color: #9a9ca3; }
+  #overlay[hidden] { display: none; }
+
+  /* Error box */
+  #error {
+    position: absolute;
+    left: 50%; top: 50%;
+    transform: translate(-50%, -50%);
+    width: min(520px, 90vw);
+    box-sizing: border-box;
+    padding: 18px 20px;
+    border-radius: 10px;
+    background: #2a1517;
+    border: 1px solid #7a2d33;
+    color: #ffd9dc;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  #error strong { display: block; font-size: 16px; margin-bottom: 6px; color: #fff; }
+  #error[hidden] { display: none; }
+
+  /* Toolbar: floats over the top-right corner and fades out while playing,
+     so the game can use the whole embed (960x640 on itch.io = exactly 4x). */
+  #bar {
+    position: absolute;
+    top: 8px; right: 8px;
+    display: flex; align-items: center; gap: 6px;
+    padding: 4px;
+    border-radius: 8px;
+    background: rgba(24, 25, 28, 0.82);
+    opacity: 0;
+    transition: opacity 0.3s;
+    pointer-events: none;
+  }
+  #bar.show, #bar:focus-within, #bar:hover { opacity: 1; pointer-events: auto; }
+  #bar button {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 32px; height: 32px; padding: 0;
+    border: 0; border-radius: 6px;
+    background: transparent; color: #d6d7da; cursor: pointer;
+  }
+  #bar button:hover, #bar button[aria-pressed="true"] { background: #33353b; }
+  #bar button[hidden] { display: none; }
+  #bar svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  #bar .made { font-size: 11px; color: #8b8d94; padding: 0 6px 0 4px; text-decoration: none; white-space: nowrap; }
+  #bar .made:hover { color: #d6d7da; }
+  #mute .on, #mute[aria-pressed="true"] .off { display: none; }
+  #mute[aria-pressed="true"] .on { display: inline; }
+
+  #help {
+    position: absolute;
+    top: 52px; right: 8px;
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: rgba(24, 25, 28, 0.94);
+    font-size: 13px;
+  }
+  #help[hidden] { display: none; }
+  #help table { border-collapse: collapse; }
+  #help td { padding: 1px 6px; }
+  #help td:first-child { color: #9a9ca3; text-align: right; }
+  #help kbd { font: 12px ui-monospace, Menlo, Consolas, monospace; padding: 0 4px; border: 1px solid #44464d; border-radius: 3px; }
+  #help p { margin: 6px 0 0; color: #9a9ca3; font-size: 12px; }
+
+  /* On-screen controls, only on touch screens (the player adds .touch to <body>). */
+  #touch { display: none; position: absolute; inset: 0; pointer-events: none; }
+  body.touch #touch { display: block; }
+  #touch > div {
+    position: absolute;
+    pointer-events: auto;
+    touch-action: none;
+    display: flex; align-items: center; justify-content: center;
+    box-sizing: border-box;
+    color: rgba(255, 255, 255, 0.75);
+    font-weight: 700;
+    background: rgba(255, 255, 255, 0.12);
+    border: 2px solid rgba(255, 255, 255, 0.22);
+  }
+  #touch > div.down { background: rgba(255, 255, 255, 0.32); }
+  #dpad {
+    --s: clamp(120px, 34vmin, 180px);
+    width: var(--s); height: var(--s);
+    left: max(16px, env(safe-area-inset-left)); bottom: 28px;
+    border-radius: 50%;
+  }
+  /* The cross drawn inside the D-pad circle. */
+  #dpad::before, #dpad::after {
+    content: ""; position: absolute; background: rgba(255, 255, 255, 0.18); border-radius: 6px;
+  }
+  #dpad::before { left: 34%; right: 34%; top: 8%; bottom: 8%; }
+  #dpad::after { top: 34%; bottom: 34%; left: 8%; right: 8%; }
+  #touch .round { --s: clamp(54px, 15vmin, 76px); width: var(--s); height: var(--s); border-radius: 50%; font-size: 20px; }
+  #btn-a { right: max(16px, env(safe-area-inset-right)); bottom: calc(28px + var(--s) * 0.75); }
+  #btn-b { right: calc(max(16px, env(safe-area-inset-right)) + var(--s) * 1.15); bottom: 28px; }
+  #touch .pill { height: 30px; padding: 0 14px; border-radius: 15px; font-size: 12px; letter-spacing: 0.04em; }
+  #btn-select { left: calc(50% - 92px); bottom: 12px; width: 84px; }
+  #btn-start { left: calc(50% + 8px); bottom: 12px; width: 84px; }
+  #touch .shoulder { top: 12px; width: 84px; height: 36px; border-radius: 10px; font-size: 15px; }
+  #btn-l { left: max(16px, env(safe-area-inset-left)); }
+  #btn-r { right: max(16px, env(safe-area-inset-right)); }
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="screen" width="240" height="160" tabindex="-1" aria-label="Game screen"></canvas>
+
+  <div id="touch" aria-hidden="true">
+    <div id="dpad"></div>
+    <div id="btn-b" class="round" data-btn="B">B</div>
+    <div id="btn-a" class="round" data-btn="A">A</div>
+    <div id="btn-l" class="shoulder" data-btn="L">L</div>
+    <div id="btn-r" class="shoulder" data-btn="R">R</div>
+    <div id="btn-select" class="pill" data-btn="SELECT">SELECT</div>
+    <div id="btn-start" class="pill" data-btn="START">START</div>
+  </div>
+
+  <div id="bar">
+    <button id="mute" type="button" title="Mute (M)" aria-label="Mute" aria-pressed="false">
+      <svg class="off" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.5 5.5a9 9 0 0 1 0 13"/></svg>
+      <svg class="on" viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4z"/><path d="m16 9 6 6"/><path d="m22 9-6 6"/></svg>
+    </button>
+    <button id="fullscreen" type="button" title="Fullscreen (F)" aria-label="Fullscreen">
+      <svg viewBox="0 0 24 24"><path d="M4 9V4h5"/><path d="M20 9V4h-5"/><path d="M4 15v5h5"/><path d="M20 15v5h-5"/></svg>
+    </button>
+    <button id="help-button" type="button" title="Controls" aria-label="Controls" aria-pressed="false" aria-controls="help">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .8-1 1.5v.7"/><path d="M12 17h.01"/></svg>
+    </button>
+    <a class="made" href="https://github.com/309nahe/gbade" target="_blank" rel="noopener">Made with GBADE</a>
+  </div>
+
+  <div id="help" hidden>
+    <table>
+      <tr><td>D-pad</td><td><kbd>&larr;</kbd> <kbd>&uarr;</kbd> <kbd>&rarr;</kbd> <kbd>&darr;</kbd></td></tr>
+      <tr><td>A</td><td><kbd>X</kbd></td></tr>
+      <tr><td>B</td><td><kbd>Z</kbd></td></tr>
+      <tr><td>L / R</td><td><kbd>A</kbd> / <kbd>S</kbd></td></tr>
+      <tr><td>Start</td><td><kbd>Enter</kbd></td></tr>
+      <tr><td>Select</td><td><kbd>Backspace</kbd></td></tr>
+    </table>
+    <p>Gamepads work too. Your progress is saved in this browser.</p>
+  </div>
+
+  <button id="overlay" type="button" disabled>
+    <span class="title">{{TITLE}}</span>
+    <span class="play" id="overlay-label">Loading&hellip;</span>
+    <span class="hint" id="overlay-hint">&nbsp;</span>
+  </button>
+
+  <div id="error" role="alert" hidden><strong>The game could not start</strong><span id="error-text"></span></div>
+</div>
+
+<noscript><div style="padding:24px">This game needs JavaScript to run.</div></noscript>
+
+<!-- Order matters: the emulator core, then the game data, then the player. -->
+<script src="gbade-core.js"></script>
+<script src="game.js"></script>
+<script src="player.js"></script>
+</body>
+</html>

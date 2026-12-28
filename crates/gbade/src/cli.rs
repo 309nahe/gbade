@@ -7,6 +7,8 @@
 //!       --frames N              how many frames to run (default 120)
 //!       --screenshot FILE.png   save the last frame
 //!       --press KEY@FRAME       hold a button for 5 frames (KEY: a b start select up down left right l r)
+//! gbade export-web [DIR] [--out FILE.zip]
+//!                               build, then write build/web/ and a ZIP for itch.io
 //! gbade new DIR [--template T] [--name NAME]
 //! gbade examples                list the templates
 //! gbade info                    where the compiler, SDK and caches are
@@ -30,6 +32,10 @@ Usage:
       --screenshot FILE.png      save the last frame as a PNG
       --press KEY@FRAME          hold a button for 5 frames from FRAME
                                  (KEY: a b start select up down left right l r)
+  gbade export-web [DIR] [--out FILE.zip]
+                                 build, then export the game for web browsers:
+                                 the folder build/web/ and a ZIP of it
+                                 (default build/<game>-web.zip) to upload to itch.io
   gbade new DIR [--template NAME] [--name \"Game Name\"]
                                  create a project from an example or a tutorial
   gbade examples                 list the examples/templates
@@ -59,6 +65,7 @@ pub fn run(args: &[String]) -> Option<i32> {
         "build" => cmd_build(args.get(1).map(PathBuf::from)),
         "check" => cmd_check(args.get(1).map(PathBuf::from)),
         "run" => cmd_run(&args[1..]),
+        "export-web" => cmd_export_web(&args[1..]),
         "new" => cmd_new(&args[1..]),
         "install-desktop" => cmd_install_desktop(),
         "info" => cmd_info(),
@@ -118,6 +125,7 @@ fn cmd_info() -> i32 {
     };
     println!("examples:   {}", show(resources::examples_dir()));
     println!("docs:       {}", show(resources::docs_dir()));
+    println!("web player: {}", show(resources::web_dir()));
     println!("cache:      {}", gbade_toolchain::default_cache_dir().display());
     code
 }
@@ -252,6 +260,68 @@ fn cmd_build(dir: Option<PathBuf>) -> i32 {
     match do_build(&project) {
         Some(o) if o.success => 0,
         _ => 1,
+    }
+}
+
+/// Build the project, then export it for the web: `build/web/` and a ZIP.
+fn cmd_export_web(args: &[String]) -> i32 {
+    let mut dir = None;
+    let mut zip: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                let Some(p) = args.get(i + 1) else {
+                    eprintln!("--out needs a file name (example: --out my-game.zip)");
+                    return 2;
+                };
+                zip = Some(PathBuf::from(p));
+                i += 1;
+            }
+            other if !other.starts_with("--") && dir.is_none() => dir = Some(PathBuf::from(other)),
+            other => {
+                eprintln!("unknown option {other}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+    let project = match find_project(dir) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("{e}");
+            return 1;
+        }
+    };
+    let Some(template) = resources::web_dir() else {
+        eprintln!("the web player template (the `web` folder) was not found");
+        return 1;
+    };
+    // Check the template before spending time on a build.
+    if let Err(e) = gbade_toolchain::web::check_template(&template) {
+        eprintln!("{e}");
+        return 1;
+    }
+    match do_build(&project) {
+        Some(o) if o.success => {}
+        _ => return 1,
+    }
+    let zip = zip.unwrap_or_else(|| project.build_dir().join(gbade_toolchain::web::zip_name(&project)));
+    match gbade_toolchain::web::export_project(&project, &template, &zip) {
+        Ok(r) => {
+            let size = u32::try_from(r.zip_size).unwrap_or(u32::MAX);
+            println!("web folder: {}", r.dir.display());
+            println!("ZIP:        {} ({})", r.zip.display(), gbade_toolchain::builder::human_size(size));
+            println!(
+                "Upload the ZIP to itch.io as an HTML5 game, or open {} to play it here.",
+                r.index.display()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            1
+        }
     }
 }
 

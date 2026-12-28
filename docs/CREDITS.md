@@ -15,6 +15,17 @@ live. The same credit list appears in **Help > About GBADE**.
   through a small shim (`crates/gbade-emu/shim`). Its source is available in
   this repository and at the URL above.
 
+- **blip_buf** 1.1.0 by Shay Green, the audio resampler inside mGBA's
+  source tree. GNU Lesser General Public License 2.1.
+  Full text: [licenses/blip_buf-LGPL-2.1.txt](../licenses/blip_buf-LGPL-2.1.txt)
+
+- **Emscripten** 7.0.5 compiles mGBA and the shim to WebAssembly for the web
+  player (`gbade-core.js`, included in every game exported for the web). Its
+  runtime and the musl C library it contains are MIT-licensed (Emscripten is
+  also available under the University of Illinois/NCSA license).
+  Full text: [licenses/Emscripten.txt](../licenses/Emscripten.txt)
+  Each web export carries a `LICENSES.txt` with these notices.
+
 ## Compiler and linker
 
 - **LLVM** clang and lld, version 23.1.5.

@@ -206,9 +206,147 @@ fn the_cartridge_save_persists_between_runs() {
 #[test]
 fn info_shows_the_compiler_in_use() {
     let r = ok(&["info"]);
-    for key in ["program:", "resources:", "compiler:", "linker:", "sdk:", "examples:", "docs:", "cache:"] {
+    for key in ["program:", "resources:", "compiler:", "linker:", "sdk:", "examples:", "docs:", "web player:", "cache:"] {
         assert!(r.stdout.contains(key), "{key} missing:\n{}", r.stdout);
     }
     assert!(r.stdout.contains("clang version"), "{}", r.stdout);
     assert!(r.stdout.contains("target/gbade-test-cache") || r.stdout.contains("target\\gbade-test-cache"), "GBADE_CACHE_DIR is honoured");
+}
+
+#[test]
+fn export_web_writes_the_folder_and_a_zip_for_itch_io() {
+    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
+    let (tmp, dir) = new_project("hello-world");
+    let complete = ["index.html", "player.js", "gbade-core.js", "LICENSES.txt"].iter().all(|f| web.join(f).is_file());
+    if !complete {
+        // The emulator runtime is made by `cargo xtask web-runtime`; without
+        // it the command explains what to do.
+        let r = run(&mut gbade(&["export-web", dir.to_str().unwrap()]));
+        assert_eq!(r.code, Some(1));
+        assert!(r.stderr.contains("web"), "{}", r.stderr);
+        eprintln!("skipped: the web player in {} is not built (cargo xtask web-runtime)", web.display());
+        return;
+    }
+    let r = ok(&["export-web", dir.to_str().unwrap()]);
+    // The CLI prints canonical paths: on Windows that turns an 8.3 short
+    // folder name from %TEMP% into its long form, so canonicalise both sides.
+    let zip = gbade_toolchain::paths::canonical(&dir.join("build/game-web.zip"));
+    assert!(r.stdout.contains(&zip.display().to_string()), "{}", r.stdout);
+    assert!(r.stdout.contains("Upload the ZIP to itch.io as an HTML5 game"), "{}", r.stdout);
+    for f in ["index.html", "player.js", "gbade-core.js", "LICENSES.txt", "game.js"] {
+        assert!(dir.join("build/web").join(f).is_file(), "{f} missing");
+    }
+    let page = std::fs::read_to_string(dir.join("build/web/index.html")).unwrap();
+    assert!(page.contains("game") && !page.contains("{{TITLE}}"), "{page}");
+    let game = std::fs::read_to_string(dir.join("build/web/game.js")).unwrap();
+    assert!(game.starts_with("window.GBADE_GAME = {\"title\":\"game\",\"saveKey\":\"gbade:game\",\"rom\":\""), "{}", &game[..80]);
+    // The ZIP starts with a local file header for index.html, at its root.
+    let bytes = std::fs::read(&zip).unwrap();
+    assert_eq!(&bytes[..4], b"PK\x03\x04");
+    assert_eq!(&bytes[30..40], b"index.html");
+
+    // --out chooses where the ZIP goes.
+    let other = tmp.path().join("upload/my-game.zip");
+    ok(&["export-web", dir.to_str().unwrap(), "--out", other.to_str().unwrap()]);
+    assert!(other.is_file());
+
+    let r = run(&mut gbade(&["export-web", dir.to_str().unwrap(), "--zip"]));
+    assert_eq!(r.code, Some(2), "{}", r.stderr);
+}
+
+/// The web player template in this checkout, when its runtime is built
+/// (`cargo xtask web-runtime`); tests that need it skip otherwise.
+fn web_player() -> Option<PathBuf> {
+    let web = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web");
+    if ["index.html", "player.js", "gbade-core.js", "LICENSES.txt"].iter().all(|f| web.join(f).is_file()) {
+        Some(web)
+    } else {
+        eprintln!("skipped: the web player in {} is not built (cargo xtask web-runtime)", web.display());
+        None
+    }
+}
+
+#[test]
+fn export_web_does_not_export_a_broken_build() {
+    if web_player().is_none() {
+        return;
+    }
+    let (_tmp, dir) = project_with_main("int main(void) {\n    int x = 1\n    return x;\n}\n");
+    let r = run(&mut gbade(&["export-web", dir.to_str().unwrap()]));
+    assert_eq!(r.code, Some(1), "{}", r.stderr);
+    assert!(r.stderr.contains("error"), "the build errors are shown:\n{}", r.stderr);
+    assert!(!dir.join("build/web").exists(), "nothing is exported");
+    assert!(!dir.join("build/game-web.zip").exists(), "no ZIP is written");
+}
+
+#[test]
+fn export_web_always_packages_the_latest_code() {
+    if web_player().is_none() {
+        return;
+    }
+    let (_tmp, dir) = project_with_main("#include <gba.h>\nint main(void) { while (1) vsync(); }\n");
+    ok(&["export-web", dir.to_str().unwrap()]);
+    let before = std::fs::read_to_string(dir.join("build/web/game.js")).unwrap();
+    let zip_before = std::fs::read(dir.join("build/game-web.zip")).unwrap();
+    // A stale file in the export folder is not carried over.
+    std::fs::write(dir.join("build/web/old.txt"), "stale").unwrap();
+
+    std::fs::write(
+        dir.join("src/main.c"),
+        "#include <gba.h>\nint main(void) { REG_DISPCNT = 3; while (1) vsync(); }\n",
+    )
+    .unwrap();
+    ok(&["export-web", dir.to_str().unwrap()]);
+    let after = std::fs::read_to_string(dir.join("build/web/game.js")).unwrap();
+    assert_ne!(before, after, "the new ROM is exported without building by hand first");
+    assert_ne!(zip_before, std::fs::read(dir.join("build/game-web.zip")).unwrap(), "the ZIP is rewritten");
+    assert!(!dir.join("build/web/old.txt").exists());
+}
+
+#[test]
+fn export_web_keeps_unusual_names_safe() {
+    if web_player().is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("odd");
+    ok(&["new", dir.to_str().unwrap(), "--name", "Ünïcode \"Quest\" <&> '2'"]);
+    let r = ok(&["export-web", dir.to_str().unwrap()]);
+    let page = std::fs::read_to_string(dir.join("build/web/index.html")).unwrap();
+    assert!(page.contains("<title>Ünïcode &quot;Quest&quot; &lt;&amp;&gt; &#39;2&#39;</title>"), "{page}");
+    assert!(!page.contains("<&>"), "the title cannot inject markup");
+    let game = std::fs::read_to_string(dir.join("build/web/game.js")).unwrap();
+    let json = game.trim().strip_prefix("window.GBADE_GAME = ").unwrap().strip_suffix(';').unwrap();
+    assert!(json.contains(r#""title":"Ünïcode \"Quest\" <&> '2'""#), "{}", &json[..120.min(json.len())]);
+    let zip = dir.join("build").read_dir().unwrap().flatten().find(|e| e.file_name().to_string_lossy().ends_with("-web.zip"));
+    let zip = gbade_toolchain::paths::canonical(&zip.expect("a ZIP named after the game").path());
+    assert!(r.stdout.contains(&zip.display().to_string()), "{}", r.stdout);
+}
+
+/// The exported page, run by the real player script in node with a small
+/// fake browser (web/test/page.test.js): it starts, draws, reacts to keys and
+/// keeps its save. Skipped when node is not installed.
+#[test]
+fn an_exported_game_plays_in_the_web_player() {
+    let Some(web) = web_player() else { return };
+    let node = if cfg!(windows) { "node.exe" } else { "node" };
+    if Command::new(node).arg("--version").output().is_err() {
+        eprintln!("skipped: node is not installed");
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("pong");
+    ok(&["new", dir.to_str().unwrap(), "--template", "pong", "--name", "Pong"]);
+    ok(&["export-web", dir.to_str().unwrap()]);
+    let out = Command::new(node)
+        .arg("--test")
+        .arg(web.join("test").join("page.test.js"))
+        .env("GBADE_TEST_EXPORT", dir.join("build/web"))
+        .env("GBADE_TEST_ROM", dir.join("build/pong.gba"))
+        .output()
+        .unwrap();
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{text}");
+    // Every test ran: none was skipped for want of the core or the game.
+    assert!(text.contains("skipped 0"), "{text}");
 }

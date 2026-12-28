@@ -2,6 +2,10 @@
 //!
 //! - `fetch-llvm`  download the official LLVM release and extract clang, lld
 //!                 and the compiler headers into `.cache/llvm`
+//! - `fetch-emsdk` clone emsdk into `.cache/emsdk` and install the pinned
+//!                 Emscripten (macOS and Linux)
+//! - `web-runtime` build `web/gbade-core.js`, mGBA compiled to WebAssembly
+//!                 for the web player ("Export for Web"), and try it in node
 //! - `icon`        regenerate the app icons (`crates/gbade/assets/icon.{png,ico}`)
 //! - `bundle`      build `target/bundle/GBADE.app` (release build + toolchain
 //!                 + SDK + examples + docs), ad-hoc signed
@@ -27,6 +31,8 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("fetch-llvm") => fetch_llvm(),
+        Some("fetch-emsdk") => fetch_emsdk(),
+        Some("web-runtime") => web_runtime(),
         Some("icon") => icon(),
         Some("bundle") => bundle().map(|_| ()),
         Some("dmg") => dmg(),
@@ -35,7 +41,7 @@ fn main() {
         Some("smoke") => smoke(&args[1..]),
         Some("gen-assets") => gen_assets(),
         _ => {
-            eprintln!("usage: cargo xtask <fetch-llvm|icon|bundle|dmg|linux|windows|smoke|gen-assets>");
+            eprintln!("usage: cargo xtask <fetch-llvm|fetch-emsdk|web-runtime|icon|bundle|dmg|linux|windows|smoke|gen-assets>");
             std::process::exit(2);
         }
     };
@@ -167,6 +173,279 @@ fn extract_llvm(archive: &Path, release: &LlvmRelease, dest: &Path) -> Result<us
         return Err(format!("{} does not contain {missing:?}", archive.display()));
     }
     Ok(count)
+}
+
+// ---------------------------------------------------------------------------
+// fetch-emsdk, web-runtime: mGBA compiled to WebAssembly for "Export for Web"
+// ---------------------------------------------------------------------------
+
+/// The Emscripten release the web runtime is built with. Pinned so every
+/// build (and the CI cache, keyed on it) uses the same compiler.
+const EMSDK_VERSION: &str = "7.0.5";
+
+/// The C functions of the shim (`crates/gbade-emu/shim/gbade_shim.h`) the web
+/// player calls, plus the allocator it uses to pass the ROM and read the save.
+const WEB_CORE_EXPORTS: &[&str] = &[
+    "_gbade_emu_create",
+    "_gbade_emu_destroy",
+    "_gbade_emu_load_rom",
+    "_gbade_emu_reset",
+    "_gbade_emu_run_frame",
+    "_gbade_emu_frame_counter",
+    "_gbade_emu_framebuffer",
+    "_gbade_emu_set_keys",
+    "_gbade_emu_set_audio_rate",
+    "_gbade_emu_read_audio",
+    "_gbade_emu_savedata",
+    "_malloc",
+    "_free",
+];
+
+/// The files of `web/` an exported game needs, the only ones packaged.
+/// `gbade-core.js` is built by `cargo xtask web-runtime`; the others are in git.
+const WEB_PLAYER_FILES: &[&str] = &["index.html", "player.js", "LICENSES.txt", "gbade-core.js"];
+
+const WINDOWS_WEB_RUNTIME: &str = "the web runtime (web/gbade-core.js) cannot be built on Windows: \
+     run `cargo xtask web-runtime` on macOS or Linux, or download the `gbade-web-runtime` \
+     artifact of a CI run and put its gbade-core.js in the web folder";
+
+fn emsdk_dir() -> PathBuf {
+    root().join(".cache/emsdk")
+}
+
+/// The Emscripten version activated in `emsdk`, if any (emsdk writes the
+/// config file `.emscripten` on activation; the version file is quoted).
+fn active_emscripten(emsdk: &Path) -> Option<String> {
+    if !emsdk.join(".emscripten").exists() {
+        return None;
+    }
+    let v = std::fs::read_to_string(emsdk.join("upstream/emscripten/emscripten-version.txt")).ok()?;
+    Some(v.trim().trim_matches('"').to_string())
+}
+
+/// Clone emsdk (Emscripten's installer) into `.cache/emsdk` and install and
+/// activate `EMSDK_VERSION`. Does nothing when that version is already active
+/// (e.g. restored from the CI cache).
+fn fetch_emsdk() -> Result<(), String> {
+    if cfg!(windows) {
+        return Err(WINDOWS_WEB_RUNTIME.into());
+    }
+    let emsdk = emsdk_dir();
+    if active_emscripten(&emsdk).as_deref() == Some(EMSDK_VERSION) {
+        eprintln!("Emscripten {EMSDK_VERSION} already installed in {}", emsdk.display());
+        return Ok(());
+    }
+    if !emsdk.join("emsdk").exists() {
+        std::fs::create_dir_all(root().join(".cache")).map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_dir_all(&emsdk);
+        run(Command::new("git")
+            .args(["clone", "--depth", "1", "https://github.com/emscripten-core/emsdk"])
+            .arg(&emsdk))?;
+    } else {
+        // An older clone may not know the pinned version yet. Not fatal: the
+        // install below says so if the version really is unknown.
+        let _ = run(Command::new("git").current_dir(&emsdk).args(["pull", "--ff-only", "--quiet"]));
+    }
+    eprintln!("installing Emscripten {EMSDK_VERSION} (downloads a few hundred MB the first time)…");
+    run(Command::new("./emsdk").current_dir(&emsdk).args(["install", EMSDK_VERSION]))?;
+    run(Command::new("./emsdk").current_dir(&emsdk).args(["activate", EMSDK_VERSION]))?;
+    match active_emscripten(&emsdk) {
+        Some(v) if v == EMSDK_VERSION => Ok(()),
+        other => Err(format!(
+            "emsdk activated {other:?} instead of Emscripten {EMSDK_VERSION}; delete {} and try again",
+            emsdk.display()
+        )),
+    }
+}
+
+/// A command that runs `program args…` with Emscripten's tools on the PATH:
+/// through bash, after sourcing `emsdk_env.sh` (which sets PATH, EMSDK and
+/// friends exactly as emsdk wants). The arguments are passed as `"$@"`, never
+/// spliced into the script, so paths with spaces are safe.
+fn emsdk_command(program: &str) -> Command {
+    let mut c = Command::new("bash");
+    c.arg("-c")
+        .arg("source \"$EMSDK_ENV\" >/dev/null 2>&1 && exec \"$@\"")
+        .arg("bash")
+        .arg(program)
+        .env("EMSDK_ENV", emsdk_dir().join("emsdk_env.sh"))
+        .env("EMSDK_QUIET", "1");
+    c
+}
+
+/// Build `web/gbade-core.js`: mGBA and the GBADE shim compiled with
+/// Emscripten into one JavaScript file (the WebAssembly is embedded in it),
+/// which the web player loads with `GbadeCore().then(M => …)`.
+fn web_runtime() -> Result<(), String> {
+    fetch_emsdk()?;
+    let root = root();
+    let mgba = root.join("third_party/mgba");
+    if !mgba.join("CMakeLists.txt").exists() {
+        return Err("mGBA is missing: run `git submodule update --init --recursive`".into());
+    }
+    let out_dir = root.join("target/web-runtime");
+    let build = out_dir.join("mgba");
+    std::fs::create_dir_all(&build).map_err(|e| e.to_string())?;
+
+    // mGBA as a static library: GBA core only, no threads (the page runs it
+    // from requestAnimationFrame), no scripting, ELF or GDB support. The
+    // debugger core stays on because the shim's breakpoint code links to it.
+    run(emsdk_command("emcmake")
+        .args(["cmake", "-S"])
+        .arg(&mgba)
+        .arg("-B")
+        .arg(&build)
+        .args([
+            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5",
+            "-DLIBMGBA_ONLY=ON",
+            "-DM_CORE_GB=OFF",
+            "-DM_CORE_GBA=ON",
+            "-DUSE_DEBUGGERS=ON",
+            "-DUSE_GDB_STUB=OFF",
+            "-DUSE_EDITLINE=OFF",
+            "-DENABLE_SCRIPTING=OFF",
+            "-DUSE_ELF=OFF",
+            "-DUSE_LUA=OFF",
+            "-DSKIP_GIT=ON",
+            "-DBUILD_STATIC=ON",
+            "-DBUILD_SHARED=OFF",
+            "-DHAVE_PTHREAD=OFF",
+            "-DHAVE_PTHREAD_CREATE=OFF",
+            "-DHAVE_PTHREAD_H=OFF",
+            "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_C_FLAGS=-DDISABLE_THREADING -D_GNU_SOURCE",
+        ]))?;
+    let jobs = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    run(emsdk_command("emmake").current_dir(&build).args(["make", &format!("-j{jobs}"), "mgba"]))?;
+
+    // Link into target/ first, then copy: an interrupted build never leaves
+    // a broken web/gbade-core.js behind.
+    let shim = root.join("crates/gbade-emu/shim");
+    let linked = out_dir.join("gbade-core.js");
+    run(emsdk_command("emcc")
+        .args(["-O2", "-D_GNU_SOURCE", "-DDISABLE_THREADING", "-I"])
+        .arg(mgba.join("include"))
+        .arg("-I")
+        .arg(build.join("include"))
+        .arg("-I")
+        .arg(&shim)
+        .arg(shim.join("gbade_shim.c"))
+        .arg(build.join("libmgba.a"))
+        .arg(format!("-sEXPORTED_FUNCTIONS={}", WEB_CORE_EXPORTS.join(",")))
+        .args([
+            "-sEXPORTED_RUNTIME_METHODS=HEAPU8,HEAPU32,HEAP16",
+            "-sALLOW_MEMORY_GROWTH",
+            "-sMODULARIZE",
+            "-sEXPORT_NAME=GbadeCore",
+            "-sSINGLE_FILE",
+            "-sENVIRONMENT=web,node",
+            "-o",
+        ])
+        .arg(&linked))?;
+    let dest = root.join("web/gbade-core.js");
+    std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+    std::fs::copy(&linked, &dest).map_err(|e| format!("{}: {e}", dest.display()))?;
+    let size = std::fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    eprintln!("web runtime ready: {} ({:.2} MB)", dest.display(), size as f64 / 1e6);
+
+    check_web_runtime(&dest, &out_dir)
+}
+
+/// A tiny hand-assembled GBA ROM: it turns on bitmap mode 3, paints the
+/// top-left pixel red and loops forever. Enough to see the core load a ROM
+/// and draw, without needing the ARM compiler.
+fn check_rom() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x100];
+    let code: [u32; 8] = [
+        0xE3A0_0301, // mov  r0, #0x04000000   (REG_DISPCNT)
+        0xE3A0_1B01, // mov  r1, #0x400        (BG2 on)
+        0xE381_1003, // orr  r1, r1, #3        (mode 3)
+        0xE1C0_10B0, // strh r1, [r0]
+        0xE3A0_0406, // mov  r0, #0x06000000   (VRAM, pixel 0,0)
+        0xE3A0_101F, // mov  r1, #0x1F         (red in BGR555)
+        0xE1C0_10B0, // strh r1, [r0]
+        0xEAFF_FFFE, // b    .
+    ];
+    // Entry point: branch over the header to the code at 0xC0.
+    rom[0..4].copy_from_slice(&0xEA00_002Eu32.to_le_bytes());
+    rom[0xA0..0xAC].copy_from_slice(b"GBADE CHECK ");
+    rom[0xB2] = 0x96; // fixed value every cartridge header has
+    for (i, w) in code.iter().enumerate() {
+        rom[0xC0 + i * 4..0xC4 + i * 4].copy_from_slice(&w.to_le_bytes());
+    }
+    rom
+}
+
+/// Load `core` in node and run `check_rom` for a few frames through the same
+/// functions the web player uses. Node comes with emsdk, so this normally
+/// always runs; it is skipped with a message if node cannot be started.
+fn check_web_runtime(core: &Path, work: &Path) -> Result<(), String> {
+    let rom = work.join("check.gba");
+    let script = work.join("check.cjs");
+    std::fs::write(&rom, check_rom()).map_err(|e| e.to_string())?;
+    let js = WEB_RUNTIME_CHECK_JS.replace("__EXPORTS__", &format!("{WEB_CORE_EXPORTS:?}"));
+    std::fs::write(&script, js).map_err(|e| e.to_string())?;
+    let mut node = emsdk_command("node");
+    node.arg(&script).arg(core).arg(&rom);
+    eprintln!("$ {node:?}");
+    match node.status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) if s.code() == Some(127) => {
+            eprintln!("note: node not found, the web runtime was built but not tried");
+            Ok(())
+        }
+        Ok(s) => Err(format!("the web runtime check failed ({s})")),
+        Err(e) => {
+            eprintln!("note: cannot start node ({e}), the web runtime was built but not tried");
+            Ok(())
+        }
+    }
+}
+
+/// Node script for `check_web_runtime`: `node check.cjs <gbade-core.js> <rom>`.
+const WEB_RUNTIME_CHECK_JS: &str = r#"
+const fs = require("fs");
+const [corePath, romPath] = process.argv.slice(2);
+const fail = (msg) => { console.error("web runtime check: " + msg); process.exit(1); };
+require(corePath)().then((M) => {
+  const missing = __EXPORTS__.filter((f) => typeof M[f] !== "function");
+  if (missing.length) fail("missing exports " + missing.join(", "));
+  const emu = M._gbade_emu_create();
+  const rom = fs.readFileSync(romPath);
+  const p = M._malloc(rom.length);
+  M.HEAPU8.set(rom, p);
+  if (!M._gbade_emu_load_rom(emu, p, rom.length, 0, 0)) fail("the ROM did not load");
+  M._free(p);
+  M._gbade_emu_set_audio_rate(emu, 48000);
+  M._gbade_emu_set_keys(emu, 0);
+  const start = Date.now();
+  for (let i = 0; i < 60; i++) M._gbade_emu_run_frame(emu);
+  const ms = Date.now() - start;
+  if (M._gbade_emu_frame_counter(emu) < 60) fail("frames did not advance");
+  const fb = M._gbade_emu_framebuffer(emu) >> 2;
+  const px = (i) => M.HEAPU32[fb + i];
+  const rgb = (v) => [v & 0xff, (v >> 8) & 0xff, (v >> 16) & 0xff];
+  const [r, g, b] = rgb(px(0));
+  if (!(r > 200 && g < 60 && b < 60)) fail("top-left pixel is " + [r, g, b] + ", expected red");
+  if (rgb(px(1)).some((c) => c > 60)) fail("pixel (1,0) should be black");
+  const buf = M._malloc(4096 * 4);
+  M._gbade_emu_read_audio(emu, buf, 4096);
+  M._free(buf);
+  M._gbade_emu_savedata(emu, 0, 0);
+  M._gbade_emu_destroy(emu);
+  console.log("web runtime check passed: 60 frames in " + ms + " ms under node " + process.version);
+}, (e) => fail(String(e)));
+"#;
+
+/// Copy the web player into `<res>/web`: only `WEB_PLAYER_FILES`, all of
+/// which must exist (no dotfiles, tests or notes end up in the package).
+fn stage_web(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    for name in WEB_PLAYER_FILES {
+        let from = src.join(name);
+        std::fs::copy(&from, dst.join(name)).map_err(|e| format!("{}: {e}", from.display()))?;
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -350,7 +629,8 @@ fn wanted_header(name: &str) -> bool {
 }
 
 /// Fill a resources folder (the layout described in `gbade_toolchain::bundle`):
-/// the compiler for this platform, the SDK, examples, docs and licenses.
+/// the compiler for this platform, the SDK, examples, docs, licenses and the
+/// web player.
 /// Shared by the macOS app bundle and the single-file Linux build.
 fn stage_resources(res: &Path) -> Result<(), String> {
     let root = root();
@@ -394,6 +674,16 @@ fn stage_resources(res: &Path) -> Result<(), String> {
     copy_dir(&root.join("tutorials"), &res.join("tutorials"), &no_build)?;
     copy_dir(&root.join("docs"), &res.join("docs"), &no_build)?;
     copy_dir(&root.join("licenses"), &res.join("licenses"), &no_build)?;
+
+    // The web player, for "Export for Web". Its emulator core is built
+    // with Emscripten, which GBADE only does on macOS and Linux.
+    if !root.join("web/gbade-core.js").exists() {
+        if cfg!(windows) {
+            return Err(WINDOWS_WEB_RUNTIME.into());
+        }
+        web_runtime()?;
+    }
+    stage_web(&root.join("web"), &res.join("web"))?;
     for (src, dst) in [("LICENSE-MIT", "GBADE-LICENSE-MIT"), ("LICENSE-APACHE", "GBADE-LICENSE-APACHE")] {
         std::fs::copy(root.join(src), res.join("licenses").join(dst)).map_err(|e| format!("{src}: {e}"))?;
     }
@@ -782,6 +1072,13 @@ fn smoke(args: &[String]) -> Result<(), String> {
         if !shot.exists() {
             return Err(format!("no screenshot for {name}"));
         }
+        // The package carries the web player: every game exports for itch.io.
+        run(&mut command(&["export-web".as_ref(), dir.as_os_str()]))?;
+        for f in ["index.html", "player.js", "gbade-core.js", "game.js", "LICENSES.txt"] {
+            if !dir.join("build/web").join(f).exists() {
+                return Err(format!("the web export of {name} has no {f}"));
+            }
+        }
     }
     if use_single {
         let unpacked = std::fs::read_dir(&package_dir)
@@ -1006,6 +1303,75 @@ mod tests {
         let unzipped = dir.path().join("unzipped");
         z.extract(&unzipped).unwrap();
         assert_eq!(std::fs::read_to_string(unzipped.join("GBADE-1/resources/sdk/gba.h")).unwrap(), "h");
+    }
+
+    #[test]
+    fn stage_web_copies_only_the_player_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("web");
+        std::fs::create_dir_all(src.join("tests")).unwrap();
+        for name in WEB_PLAYER_FILES {
+            std::fs::write(src.join(name), name).unwrap();
+        }
+        for extra in [".DS_Store", ".eslintrc", "notes.md", "tests/player.test.js"] {
+            std::fs::write(src.join(extra), "not shipped").unwrap();
+        }
+        let dst = dir.path().join("res/web");
+        stage_web(&src, &dst).unwrap();
+        let mut names: Vec<String> =
+            std::fs::read_dir(&dst).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["LICENSES.txt", "gbade-core.js", "index.html", "player.js"]);
+        assert_eq!(std::fs::read_to_string(dst.join("player.js")).unwrap(), "player.js");
+    }
+
+    #[test]
+    fn stage_web_names_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("web");
+        std::fs::create_dir_all(&src).unwrap();
+        for name in WEB_PLAYER_FILES.iter().filter(|n| **n != "gbade-core.js") {
+            std::fs::write(src.join(name), "x").unwrap();
+        }
+        let err = stage_web(&src, &dir.path().join("out")).unwrap_err();
+        assert!(err.contains("gbade-core.js"), "{err}");
+    }
+
+    #[test]
+    fn check_rom_has_a_header_mgba_accepts() {
+        let rom = check_rom();
+        // mGBA's GBAIsROM: a branch instruction first, 0x96 at 0xB2.
+        assert_eq!(rom[3], 0xEA);
+        assert_eq!(rom[0xB2], 0x96);
+        // The entry branch lands on the code at 0xC0 (PC is 8 bytes ahead).
+        let b = u32::from_le_bytes(rom[0..4].try_into().unwrap());
+        assert_eq!(8 + (b & 0x00FF_FFFF) * 4, 0xC0);
+        assert_ne!(rom[0xC0..0xC4], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn web_core_exports_what_the_player_needs() {
+        for f in ["_gbade_emu_load_rom", "_gbade_emu_run_frame", "_gbade_emu_framebuffer", "_malloc", "_free"] {
+            assert!(WEB_CORE_EXPORTS.contains(&f), "{f}");
+        }
+        // Every shim export exists in the C header.
+        let header = std::fs::read_to_string(root().join("crates/gbade-emu/shim/gbade_shim.h")).unwrap();
+        for f in WEB_CORE_EXPORTS.iter().filter(|f| f.starts_with("_gbade")) {
+            assert!(header.contains(&format!("{}(", &f[1..])), "{f} is not in gbade_shim.h");
+        }
+        // The node check script gets the list substituted.
+        assert!(WEB_RUNTIME_CHECK_JS.contains("__EXPORTS__"));
+    }
+
+    #[test]
+    fn active_emscripten_reads_the_quoted_version() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(active_emscripten(dir.path()), None);
+        std::fs::create_dir_all(dir.path().join("upstream/emscripten")).unwrap();
+        std::fs::write(dir.path().join("upstream/emscripten/emscripten-version.txt"), "\"7.0.5\"\n").unwrap();
+        assert_eq!(active_emscripten(dir.path()), None, "not activated yet");
+        std::fs::write(dir.path().join(".emscripten"), "").unwrap();
+        assert_eq!(active_emscripten(dir.path()).as_deref(), Some("7.0.5"));
     }
 
     #[test]

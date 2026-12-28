@@ -7,12 +7,19 @@
 # publishes a GitHub release with the DMG, the Linux executable and the
 # Windows ZIP attached.
 #
-# Three jobs, one per shipped platform. Each one:
-#   1. fetches the official LLVM release for that platform (cached),
+# First, one job on Linux builds the web runtime used by "Export for Web":
+# mGBA compiled to WebAssembly with Emscripten (pinned, cached), checked in
+# node, uploaded as the `gbade-web-runtime` artifact (web/gbade-core.js).
+# It is the same file on every platform, and Emscripten is only set up on
+# macOS and Linux, so it is built once here and shared.
+#
+# Then three jobs, one per shipped platform. Each one:
+#   1. downloads the web runtime into web/ and fetches the official LLVM
+#      release for that platform (cached),
 #   2. builds mGBA and every crate, and runs the whole test suite,
 #   3. builds the package (macOS: GBADE.app + DMG; Linux: one self-extracting
-#      executable; Windows: a portable ZIP), smoke-tests it on every example,
-#      and uploads it.
+#      executable; Windows: a portable ZIP), all with the web player inside,
+#      smoke-tests it on every example, and uploads it.
 #
 # Cost note: macOS runners count 10x against the private-repo Actions quota,
 # Windows runners 2x, Linux runners 1x.
@@ -39,10 +46,50 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   LLVM_VERSION: "23.1.5"
+  # Keep in sync with EMSDK_VERSION in xtask/src/main.rs (the cache key).
+  EMSDK_VERSION: "7.0.5"
 
 jobs:
+  web-runtime:
+    name: Web runtime (mGBA in WebAssembly)
+    # No platform filter: every platform job needs it.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out (with the mGBA submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Cache Emscripten
+        uses: actions/cache@v4
+        with:
+          path: .cache/emsdk
+          key: emsdk-${{ env.EMSDK_VERSION }}-linux-x64
+
+      - name: Build web/gbade-core.js and try it in node
+        run: cargo xtask web-runtime
+
+      - name: Test the web player (node)
+        run: node --test web/test/*.test.js
+
+      - name: Upload the web runtime
+        uses: actions/upload-artifact@v4
+        with:
+          name: gbade-web-runtime
+          path: web/gbade-core.js
+          if-no-files-found: error
+          retention-days: 14
+
   macos:
     name: macOS arm64 (DMG)
+    needs: web-runtime
     if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'macos'
     runs-on: macos-latest
     timeout-minutes: 60
@@ -51,6 +98,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           submodules: recursive
+
+      - name: Download the web runtime (web/gbade-core.js)
+        uses: actions/download-artifact@v4
+        with:
+          name: gbade-web-runtime
+          path: web
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -99,6 +152,7 @@ jobs:
 
   linux:
     name: Linux x86_64 (single file)
+    needs: web-runtime
     if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'linux'
     # The oldest supported Ubuntu: the binary then only needs glibc 2.35,
     # so it also runs on older distributions than the newest runner image.
@@ -117,6 +171,12 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libasound2-dev pkg-config cmake mesa-vulkan-drivers
+
+      - name: Download the web runtime (web/gbade-core.js)
+        uses: actions/download-artifact@v4
+        with:
+          name: gbade-web-runtime
+          path: web
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -173,6 +233,7 @@ jobs:
 
   windows:
     name: Windows x86_64 (ZIP)
+    needs: web-runtime
     if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'windows'
     runs-on: windows-latest
     timeout-minutes: 90
@@ -189,6 +250,12 @@ jobs:
       # MSVC (for mGBA and the C shim), CMake and the Windows SDK's resource
       # compiler (for the icon) are preinstalled on the runner. The headless
       # UI tests render with WARP, Windows' built-in software Direct3D 12.
+
+      - name: Download the web runtime (web/gbade-core.js)
+        uses: actions/download-artifact@v4
+        with:
+          name: gbade-web-runtime
+          path: web
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable

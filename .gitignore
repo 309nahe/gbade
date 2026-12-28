@@ -4,3 +4,5 @@
 build/
 *.sav
 !/sdk/**
+# Built by `cargo xtask web-runtime` (mGBA compiled to WebAssembly).
+/web/gbade-core.js
