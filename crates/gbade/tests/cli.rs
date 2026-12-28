@@ -228,7 +228,9 @@ fn export_web_writes_the_folder_and_a_zip_for_itch_io() {
         return;
     }
     let r = ok(&["export-web", dir.to_str().unwrap()]);
-    let zip = dir.join("build/game-web.zip");
+    // The CLI prints canonical paths: on Windows that turns an 8.3 short
+    // folder name from %TEMP% into its long form, so canonicalise both sides.
+    let zip = gbade_toolchain::paths::canonical(&dir.join("build/game-web.zip"));
     assert!(r.stdout.contains(&zip.display().to_string()), "{}", r.stdout);
     assert!(r.stdout.contains("Upload the ZIP to itch.io as an HTML5 game"), "{}", r.stdout);
     for f in ["index.html", "player.js", "gbade-core.js", "LICENSES.txt", "game.js"] {
@@ -317,7 +319,7 @@ fn export_web_keeps_unusual_names_safe() {
     let json = game.trim().strip_prefix("window.GBADE_GAME = ").unwrap().strip_suffix(';').unwrap();
     assert!(json.contains(r#""title":"Ünïcode \"Quest\" <&> '2'""#), "{}", &json[..120.min(json.len())]);
     let zip = dir.join("build").read_dir().unwrap().flatten().find(|e| e.file_name().to_string_lossy().ends_with("-web.zip"));
-    let zip = zip.expect("a ZIP named after the game").path();
+    let zip = gbade_toolchain::paths::canonical(&zip.expect("a ZIP named after the game").path());
     assert!(r.stdout.contains(&zip.display().to_string()), "{}", r.stdout);
 }
 
